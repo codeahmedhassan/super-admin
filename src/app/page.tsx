@@ -970,7 +970,7 @@ export default function SuperAdminDashboardPage() {
                                                                         </span>
                                                                     </div>
                                                                     <span className="text-[10px] text-slate-400">
-                                                                        {(( (ws.storageUsage?.totalBytesUsed || 0) / limitBytes) * 100).toFixed(2)}% of {formatWsBytes(limitBytes)} · {ws.subscription?.maxEmployees || 20} staff
+                                                                        {(( (ws.storageUsage?.totalBytesUsed || 0) / limitBytes) * 100).toFixed(2)}% of {formatWsBytes(limitBytes)} · {ws.subscription?.maxEmployees || 10} staff
                                                                     </span>
                                                                 </div>
                                                             );
@@ -1643,7 +1643,7 @@ export default function SuperAdminDashboardPage() {
                                             {selectedWorkspace.subscription?.planName || "Starter Free Plan"}
                                         </span>
                                         <span className="text-[11px] text-slate-500 mt-0.5 block">
-                                            Quotas: {selectedWorkspace.subscription?.maxEmployees || 20} staff · {selectedWorkspace.subscription?.maxDevices || 2} devices · {formatWsBytes(selectedWorkspace.subscription?.storageLimitBytes || 262144000)}
+                                            Quotas: {selectedWorkspace.subscription?.maxEmployees || 10} staff · {selectedWorkspace.subscription?.maxDevices || 1} devices · {formatWsBytes(selectedWorkspace.subscription?.storageLimitBytes || 262144000)}
                                         </span>
                                     </div>
                                     <div className="flex items-center gap-1.5 flex-wrap">
