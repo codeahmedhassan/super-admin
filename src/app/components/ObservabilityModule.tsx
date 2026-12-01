@@ -166,7 +166,7 @@ export function ObservabilityModule() {
                     </p>
                 </div>
 
-                <div className="flex items-center space-x-1.5 bg-slate-100 p-1 rounded-xl">
+                <div className="flex flex-wrap items-center gap-1.5 bg-slate-100 p-1 rounded-xl max-w-full overflow-x-auto">
                     <button
                         type="button"
                         onClick={() => setCurrentTab("overview")}
@@ -647,7 +647,7 @@ export function ObservabilityModule() {
                             ))}
                         </div>
 
-                        <div className="w-80">
+                        <div className="w-full sm:w-80">
                             <input
                                 type="text"
                                 placeholder="Search log message or request ID..."

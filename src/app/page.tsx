@@ -807,7 +807,7 @@ export default function SuperAdminDashboardPage() {
                         <div className="bg-white rounded-[28px] p-6 shadow-card-sm border border-slate-200/60 flex flex-col gap-4">
                             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                                 {/* Tabs */}
-                                <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-2xl text-xs font-bold">
+                                <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-2xl text-xs font-bold overflow-x-auto max-w-full">
                                     <button
                                         type="button"
                                         onClick={() => setWsTab("pending")}
