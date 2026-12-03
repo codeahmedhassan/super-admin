@@ -13,6 +13,7 @@ import {
     SuperAdminApiError,
 } from "@/lib/api";
 import { ObservabilityModule } from "./components/ObservabilityModule";
+import { useDebouncedValue } from "../hooks/useDebouncedValue";
 
 type ActiveModule = "workspaces" | "feedbacks" | "audit" | "observability";
 
@@ -126,12 +127,15 @@ export default function SuperAdminDashboardPage() {
     // -------------------------------------------------------------------------
     // Workspaces Fetcher
     // -------------------------------------------------------------------------
+    const debouncedWsSearch = useDebouncedValue(wsSearch, 300);
+    const debouncedFbSearch = useDebouncedValue(fbSearch, 300);
+
     const loadWorkspaces = async () => {
         setLoadingWorkspaces(true);
         try {
             const res = await superAdminApi.getWorkspaces({
                 status: wsTab,
-                search: wsSearch,
+                search: debouncedWsSearch,
             });
             setWorkspaces(res.workspaces || []);
             setWorkspaceStats(res.stats || { total: 0, pending: 0, approved: 0, rejected: 0 });
@@ -147,7 +151,7 @@ export default function SuperAdminDashboardPage() {
         if (activeModule === "workspaces") {
             loadWorkspaces();
         }
-    }, [admin, activeModule, wsTab, wsSearch]);
+    }, [admin, activeModule, wsTab, debouncedWsSearch]);
 
     // -------------------------------------------------------------------------
     // Feedbacks Fetcher
@@ -158,7 +162,7 @@ export default function SuperAdminDashboardPage() {
             const res = await superAdminApi.getFeedbacks({
                 type: fbTypeFilter,
                 status: fbStatusFilter,
-                search: fbSearch,
+                search: debouncedFbSearch,
             });
             setFeedbacks(res.feedbacks || []);
             setFeedbackStats(
@@ -185,7 +189,7 @@ export default function SuperAdminDashboardPage() {
         if (activeModule === "feedbacks") {
             loadFeedbacks();
         }
-    }, [admin, activeModule, fbTypeFilter, fbStatusFilter, fbSearch]);
+    }, [admin, activeModule, fbTypeFilter, fbStatusFilter, debouncedFbSearch]);
 
     // -------------------------------------------------------------------------
     // Audit Logs Fetcher
@@ -431,14 +435,14 @@ export default function SuperAdminDashboardPage() {
 
     if (loading || !admin) {
         return (
-            <div className="min-h-screen w-full bg-[#f0f2f5] flex items-center justify-center text-slate-500 text-xs font-semibold">
-                <div className="flex items-center gap-3">
-                    <svg className="w-5 h-5 animate-spin text-primary" viewBox="0 0 24 24" fill="none">
-                        <circle cx="12" cy="12" r="10" stroke="currentColor" strokeOpacity="0.25" strokeWidth="3" />
-                        <path d="M22 12a10 10 0 0 1-10 10" stroke="currentColor" strokeWidth="3" strokeLinecap="round" />
-                    </svg>
-                    <span>{loading ? "Authenticating Super Admin clearance…" : "Redirecting to Super Admin secure login…"}</span>
+            <div className="min-h-screen w-full bg-[#f0f2f5] p-6 space-y-6 animate-pulse">
+                <div className="h-12 w-64 bg-slate-200 rounded-2xl" />
+                <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+                    {Array.from({ length: 4 }).map((_, i) => (
+                        <div key={i} className="h-24 bg-white rounded-2xl border border-slate-200/60" />
+                    ))}
                 </div>
+                <div className="h-96 bg-white rounded-3xl border border-slate-200/60" />
             </div>
         );
     }
@@ -886,11 +890,13 @@ export default function SuperAdminDashboardPage() {
                                     </thead>
                                     <tbody className="divide-y divide-slate-50 text-xs">
                                         {loadingWorkspaces ? (
-                                            <tr>
-                                                <td colSpan={8} className="py-8 text-center text-slate-400">
-                                                    Loading workspaces…
-                                                </td>
-                                            </tr>
+                                            Array.from({ length: 5 }).map((_, i) => (
+                                                <tr key={`ws-skel-${i}`} className="animate-pulse">
+                                                    <td colSpan={8} className="py-3">
+                                                        <div className="h-5 bg-slate-100 rounded-lg w-full" />
+                                                    </td>
+                                                </tr>
+                                            ))
                                         ) : workspaces.length === 0 ? (
                                             <tr>
                                                 <td colSpan={8} className="py-10 text-center text-slate-400">
@@ -1282,8 +1288,10 @@ export default function SuperAdminDashboardPage() {
                             {/* List / Cards */}
                             <div className="flex flex-col divide-y divide-slate-100">
                                 {loadingFeedbacks ? (
-                                    <div className="py-12 text-center text-xs text-slate-400">
-                                        Loading feedback submissions…
+                                    <div className="space-y-3 py-4">
+                                        {Array.from({ length: 4 }).map((_, i) => (
+                                            <div key={`fb-skel-${i}`} className="h-20 rounded-2xl bg-slate-100 animate-pulse" />
+                                        ))}
                                     </div>
                                 ) : feedbacks.length === 0 ? (
                                     <div className="py-12 text-center text-xs text-slate-400">
@@ -1373,6 +1381,8 @@ export default function SuperAdminDashboardPage() {
                                                                 <img
                                                                     src={img}
                                                                     alt={`Report screenshot ${idx + 1}`}
+                                                                    loading="lazy"
+                                                                    decoding="async"
                                                                     className="w-full h-full object-cover group-hover:scale-105 transition-transform"
                                                                 />
                                                                 <div className="absolute inset-0 bg-slate-900/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white text-[10px] font-bold">
@@ -1443,11 +1453,13 @@ export default function SuperAdminDashboardPage() {
                                     </thead>
                                     <tbody className="divide-y divide-slate-50 text-xs font-mono">
                                         {loadingLogs ? (
-                                            <tr>
-                                                <td colSpan={6} className="py-8 text-center text-slate-400 font-sans">
-                                                    Loading audit logs…
-                                                </td>
-                                            </tr>
+                                            Array.from({ length: 5 }).map((_, i) => (
+                                                <tr key={`audit-skel-${i}`} className="animate-pulse">
+                                                    <td colSpan={6} className="py-3">
+                                                        <div className="h-4 bg-slate-100 rounded-lg w-full" />
+                                                    </td>
+                                                </tr>
+                                            ))
                                         ) : auditLogs.length === 0 ? (
                                             <tr>
                                                 <td colSpan={6} className="py-8 text-center text-slate-400 font-sans">

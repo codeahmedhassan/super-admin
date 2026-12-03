@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import {
     superAdminApi,
     ObservabilityOverviewData,
@@ -8,9 +8,13 @@ import {
     ApmRealtimeData,
     StructuredLogItem,
     AiDatasetItem,
+    OtelTracesResponse,
+    RumAnalyticsData,
+    InfraStatusData,
 } from "@/lib/api";
+import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 
-type ObservabilityTab = "overview" | "errors" | "apm" | "logs" | "bi" | "ai";
+type ObservabilityTab = "overview" | "traces" | "rum" | "errors" | "logs" | "bi" | "ai";
 
 export function ObservabilityModule() {
     const [currentTab, setCurrentTab] = useState<ObservabilityTab>("overview");
@@ -37,22 +41,37 @@ export function ObservabilityModule() {
     const [logSearch, setLogSearch] = useState<string>("");
     const [selectedLogContext, setSelectedLogContext] = useState<StructuredLogItem | null>(null);
 
-    // AI Datasets Data
+    // AI Datasets & Token Streaming Data
     const [aiDatasets, setAiDatasets] = useState<AiDatasetItem[]>([]);
     const [generatingDataset, setGeneratingDataset] = useState<string | null>(null);
+    const [streamText, setStreamText] = useState<string>("");
+    const [streamingAi, setStreamingAi] = useState<boolean>(false);
+    const streamAbortRef = useRef<AbortController | null>(null);
+
+    // OpenTelemetry Slow Traces, RUM Web Vitals & Infra
+    const [tracesData, setTracesData] = useState<OtelTracesResponse | null>(null);
+    const [expandedTraceId, setExpandedTraceId] = useState<string | null>(null);
+    const [rumData, setRumData] = useState<RumAnalyticsData | null>(null);
+    const [rumAppFilter, setRumAppFilter] = useState<string>("all");
+    const [infraData, setInfraData] = useState<InfraStatusData | null>(null);
+
+    const debouncedErrorSearch = useDebouncedValue(errorSearch, 300);
+    const debouncedLogSearch = useDebouncedValue(logSearch, 300);
 
     // Fetch Overview & Telemetry
     const loadOverview = useCallback(async () => {
         try {
             setLoading(true);
-            const [ov, apm, slow] = await Promise.all([
+            const [ov, apm, slow, infra] = await Promise.all([
                 superAdminApi.getObservabilityOverview(),
                 superAdminApi.getApmRealtime(),
                 superAdminApi.getApmSlowEndpoints(8),
+                superAdminApi.getInfraStatus().catch(() => null),
             ]);
             setOverviewData(ov);
             setRealtimeApm(apm);
             setSlowEndpoints(slow);
+            if (infra) setInfraData(infra);
             setError(null);
         } catch (err: unknown) {
             setError(err instanceof Error ? err.message : "Failed to load telemetry overview");
@@ -61,14 +80,46 @@ export function ObservabilityModule() {
         }
     }, []);
 
-    // Fetch Errors List
+    // Fetch OpenTelemetry Slow Traces
+    const loadTraces = useCallback(async () => {
+        try {
+            setLoading(true);
+            const [res, infra] = await Promise.all([
+                superAdminApi.getOtelTraces({ onlySlow: true, limit: 50 }),
+                superAdminApi.getInfraStatus().catch(() => null),
+            ]);
+            setTracesData(res);
+            if (infra) setInfraData(infra);
+            setError(null);
+        } catch (err: unknown) {
+            setError(err instanceof Error ? err.message : "Failed to load OpenTelemetry traces");
+        } finally {
+            setLoading(false);
+        }
+    }, []);
+
+    // Fetch Real User Monitoring (Web Vitals)
+    const loadRum = useCallback(async () => {
+        try {
+            setLoading(true);
+            const res = await superAdminApi.getRumAnalytics(24, rumAppFilter);
+            setRumData(res);
+            setError(null);
+        } catch (err: unknown) {
+            setError(err instanceof Error ? err.message : "Failed to load Real User Speed metrics");
+        } finally {
+            setLoading(false);
+        }
+    }, [rumAppFilter]);
+
+    // Fetch Errors List (debounced search)
     const loadErrors = useCallback(async () => {
         try {
             setLoading(true);
             const res = await superAdminApi.getErrors({
                 status: errorFilterStatus,
                 severity: errorFilterSeverity,
-                search: errorSearch,
+                search: debouncedErrorSearch,
                 limit: 50,
             });
             setErrors(res.errors || []);
@@ -78,15 +129,15 @@ export function ObservabilityModule() {
         } finally {
             setLoading(false);
         }
-    }, [errorFilterStatus, errorFilterSeverity, errorSearch]);
+    }, [errorFilterStatus, errorFilterSeverity, debouncedErrorSearch]);
 
-    // Fetch Logs
+    // Fetch Logs (debounced search)
     const loadLogs = useCallback(async () => {
         try {
             setLoading(true);
             const res = await superAdminApi.getStructuredLogs({
                 level: logLevel,
-                search: logSearch,
+                search: debouncedLogSearch,
                 limit: 60,
             });
             setLogs(res.logs || []);
@@ -96,7 +147,7 @@ export function ObservabilityModule() {
         } finally {
             setLoading(false);
         }
-    }, [logLevel, logSearch]);
+    }, [logLevel, debouncedLogSearch]);
 
     // Fetch AI Datasets
     const loadAiDatasets = useCallback(async () => {
@@ -113,8 +164,12 @@ export function ObservabilityModule() {
     }, []);
 
     useEffect(() => {
-        if (currentTab === "overview" || currentTab === "apm" || currentTab === "bi") {
+        if (currentTab === "overview" || currentTab === "bi") {
             loadOverview();
+        } else if (currentTab === "traces") {
+            loadTraces();
+        } else if (currentTab === "rum") {
+            loadRum();
         } else if (currentTab === "errors") {
             loadErrors();
         } else if (currentTab === "logs") {
@@ -122,17 +177,65 @@ export function ObservabilityModule() {
         } else if (currentTab === "ai") {
             loadAiDatasets();
         }
-    }, [currentTab, loadOverview, loadErrors, loadLogs, loadAiDatasets]);
+    }, [currentTab, loadOverview, loadTraces, loadRum, loadErrors, loadLogs, loadAiDatasets]);
 
-    // Handle Error Status Change
+    // Stream AI Intelligence Token-by-Token via SSE
+    const handleStreamAiInsights = async () => {
+        streamAbortRef.current?.abort();
+        const controller = new AbortController();
+        streamAbortRef.current = controller;
+        setStreamText("");
+        setStreamingAi(true);
+        try {
+            const response = await fetch(superAdminApi.getAiInsightsStreamUrl(), {
+                method: "GET",
+                credentials: "include",
+                signal: controller.signal,
+                headers: { Accept: "text/event-stream" },
+            });
+            if (!response.ok || !response.body) {
+                throw new Error("Failed to open AI insights stream");
+            }
+            const reader = response.body.getReader();
+            const decoder = new TextDecoder();
+            let buffer = "";
+            while (true) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                buffer += decoder.decode(value, { stream: true });
+                const events = buffer.split("\n\n");
+                buffer = events.pop() || "";
+                for (const evt of events) {
+                    const line = evt.split("\n").find((l) => l.startsWith("data: "));
+                    if (!line) continue;
+                    try {
+                        const payload = JSON.parse(line.slice(6));
+                        if (payload.token) {
+                            setStreamText((prev) => prev + payload.token);
+                        }
+                        if (payload.done) {
+                            setStreamingAi(false);
+                        }
+                    } catch {}
+                }
+            }
+        } catch (err) {
+            if ((err as Error)?.name !== "AbortError") {
+                setStreamText((prev) => prev || "Unable to stream AI insights right now.");
+            }
+        } finally {
+            setStreamingAi(false);
+        }
+    };
+
+    // Handle Error Status Change (run refreshes in parallel)
     const handleUpdateErrorStatus = async (fingerprint: string, status: string) => {
         try {
             setActionSubmitting(true);
             await superAdminApi.updateErrorStatus(fingerprint, status, resolutionNotes);
             setSelectedError(null);
             setResolutionNotes("");
-            await loadErrors();
-            await loadOverview();
+            await Promise.all([loadErrors(), loadOverview()]);
         } catch (err: unknown) {
             alert(err instanceof Error ? err.message : "Failed to update error status");
         } finally {
@@ -167,63 +270,44 @@ export function ObservabilityModule() {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1.5 bg-slate-100 p-1 rounded-xl max-w-full overflow-x-auto">
-                    <button
-                        type="button"
-                        onClick={() => setCurrentTab("overview")}
-                        className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-all ${
-                            currentTab === "overview"
-                                ? "bg-white text-blue-600 shadow-xs"
-                                : "text-slate-600 hover:text-slate-900"
-                        }`}
-                    >
-                        Health & APM
-                    </button>
-                    <button
-                        type="button"
-                        onClick={() => setCurrentTab("errors")}
-                        className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-all ${
-                            currentTab === "errors"
-                                ? "bg-white text-blue-600 shadow-xs"
-                                : "text-slate-600 hover:text-slate-900"
-                        }`}
-                    >
-                        Error Tracking
-                    </button>
-                    <button
-                        type="button"
-                        onClick={() => setCurrentTab("logs")}
-                        className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-all ${
-                            currentTab === "logs"
-                                ? "bg-white text-blue-600 shadow-xs"
-                                : "text-slate-600 hover:text-slate-900"
-                        }`}
-                    >
-                        Logs Explorer
-                    </button>
-                    <button
-                        type="button"
-                        onClick={() => setCurrentTab("bi")}
-                        className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-all ${
-                            currentTab === "bi"
-                                ? "bg-white text-blue-600 shadow-xs"
-                                : "text-slate-600 hover:text-slate-900"
-                        }`}
-                    >
-                        Platform BI
-                    </button>
-                    <button
-                        type="button"
-                        onClick={() => setCurrentTab("ai")}
-                        className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-all ${
-                            currentTab === "ai"
-                                ? "bg-white text-blue-600 shadow-xs"
-                                : "text-slate-600 hover:text-slate-900"
-                        }`}
-                    >
-                        AI Datasets
-                    </button>
+                    {(
+                        [
+                            { id: "overview", label: "Health & APM" },
+                            { id: "traces", label: "OTel Traces" },
+                            { id: "rum", label: "Real User Speed" },
+                            { id: "errors", label: "Error Tracking" },
+                            { id: "logs", label: "Logs Explorer" },
+                            { id: "bi", label: "Platform BI" },
+                            { id: "ai", label: "AI Intelligence" },
+                        ] as const
+                    ).map((t) => (
+                        <button
+                            key={t.id}
+                            type="button"
+                            onClick={() => setCurrentTab(t.id)}
+                            className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-all cursor-pointer ${
+                                currentTab === t.id
+                                    ? "bg-white text-blue-600 shadow-xs"
+                                    : "text-slate-600 hover:text-slate-900"
+                            }`}
+                        >
+                            {t.label}
+                        </button>
+                    ))}
                 </div>
             </div>
+
+            {loading && (
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-4" aria-busy="true">
+                    {Array.from({ length: 4 }).map((_, i) => (
+                        <div key={i} className="bg-white p-4 rounded-xl border border-slate-200 space-y-2 animate-pulse">
+                            <div className="h-3 w-24 bg-slate-200 rounded" />
+                            <div className="h-7 w-20 bg-slate-200 rounded" />
+                            <div className="h-2.5 w-28 bg-slate-100 rounded" />
+                        </div>
+                    ))}
+                </div>
+            )}
 
             {error && (
                 <div className="p-3.5 bg-rose-50 border border-rose-200 text-rose-700 text-xs rounded-xl flex items-center justify-between">
@@ -239,7 +323,7 @@ export function ObservabilityModule() {
             )}
 
             {/* TAB 1: OVERVIEW & APM */}
-            {(currentTab === "overview" || currentTab === "apm") && (
+            {currentTab === "overview" && (
                 <div className="space-y-6">
                     {/* APM Telemetry Stat Cards */}
                     <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
@@ -399,6 +483,177 @@ export function ObservabilityModule() {
                                     )}
                                 </tbody>
                             </table>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* TAB 2: OPENTELEMETRY SLOW TRACES */}
+            {currentTab === "traces" && (
+                <div className="space-y-6">
+                    <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                        <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs">
+                            <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">Slow Requests (24h)</span>
+                            <p className="text-2xl font-extrabold text-slate-900 mt-1">{tracesData?.summary?.totalSlow ?? 0}</p>
+                            <p className="text-[11px] text-slate-400">Threshold: &ge; {tracesData?.summary?.thresholdMs ?? 200}ms</p>
+                        </div>
+                        <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs">
+                            <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">Avg Slow Duration</span>
+                            <p className="text-2xl font-extrabold text-amber-600 mt-1">{tracesData?.summary?.avgSlowMs ?? 0}ms</p>
+                            <p className="text-[11px] text-slate-400">DB time avg: {tracesData?.summary?.avgDbMs ?? 0}ms</p>
+                        </div>
+                        <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs">
+                            <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">Cache Backend</span>
+                            <p className="text-lg font-extrabold text-slate-900 mt-1 capitalize">{infraData?.cache?.provider || "memory-lru"}</p>
+                            <p className="text-[11px] text-slate-400">{infraData?.cache?.redisConnected ? "Redis connected" : "In-memory LRU fallback"}</p>
+                        </div>
+                        <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs">
+                            <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">Background Queue</span>
+                            <p className="text-2xl font-extrabold text-slate-900 mt-1">{infraData?.queue?.pending ?? 0} <span className="text-xs font-normal text-slate-400">pending</span></p>
+                            <p className="text-[11px] text-slate-400">{infraData?.queue?.completedLast24h ?? 0} done · {infraData?.queue?.failedLast24h ?? 0} failed (24h)</p>
+                        </div>
+                    </div>
+
+                    <div className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-xs">
+                        <div className="p-4 border-b border-slate-100 flex items-center justify-between">
+                            <div>
+                                <h3 className="text-sm font-bold text-slate-900">OpenTelemetry Distributed Traces</h3>
+                                <p className="text-xs text-slate-500">Click any slow trace to inspect Mongoose DB child spans</p>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={loadTraces}
+                                className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-semibold text-slate-700 cursor-pointer"
+                            >
+                                Refresh Traces
+                            </button>
+                        </div>
+                        <div className="divide-y divide-slate-100">
+                            {!tracesData || tracesData.traces.length === 0 ? (
+                                <p className="p-8 text-center text-xs text-slate-400">
+                                    No slow OpenTelemetry traces recorded yet (&ge; {tracesData?.summary?.thresholdMs ?? 200}ms).
+                                </p>
+                            ) : (
+                                tracesData.traces.map((tr) => {
+                                    const open = expandedTraceId === tr.id;
+                                    return (
+                                        <div key={tr.id} className="p-4 hover:bg-slate-50/70 transition-colors">
+                                            <div
+                                                onClick={() => setExpandedTraceId(open ? null : tr.id)}
+                                                className="flex items-center justify-between gap-3 cursor-pointer flex-wrap"
+                                            >
+                                                <div className="flex items-center gap-2.5 min-w-0">
+                                                    <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-blue-50 text-blue-700 font-mono">
+                                                        {tr.method}
+                                                    </span>
+                                                    <span className="text-xs font-semibold text-slate-900 font-mono truncate">
+                                                        {tr.endpoint}
+                                                    </span>
+                                                    <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${tr.statusCode >= 500 ? "bg-rose-100 text-rose-700" : "bg-emerald-50 text-emerald-700"}`}>
+                                                        {tr.statusCode}
+                                                    </span>
+                                                </div>
+                                                <div className="flex items-center gap-4 text-xs">
+                                                    <span className="text-slate-500">DB: <strong>{tr.dbTimeMs}ms</strong> ({tr.dbQueryCount} queries)</span>
+                                                    <span className={`font-bold ${tr.durationMs >= 500 ? "text-rose-600" : "text-amber-600"}`}>{tr.durationMs}ms</span>
+                                                    <span className="text-[11px] font-mono text-slate-400">{tr.traceId.slice(0, 12)}</span>
+                                                </div>
+                                            </div>
+                                            {open && (
+                                                <div className="mt-3 pl-3 border-l-2 border-blue-200 space-y-1.5">
+                                                    <p className="text-[11px] font-mono text-slate-500">Trace ID: {tr.traceId} · {new Date(tr.timestamp).toLocaleString()}</p>
+                                                    {(tr.childSpans || []).length === 0 ? (
+                                                        <p className="text-[11px] text-slate-400">No child DB spans exceeded threshold.</p>
+                                                    ) : (
+                                                        tr.childSpans.map((sp) => (
+                                                            <div key={sp.spanId} className="flex items-center justify-between text-[11px] bg-slate-50 rounded-lg px-2.5 py-1.5 font-mono">
+                                                                <span className="text-slate-700">{sp.name}</span>
+                                                                <span className="text-slate-500">+{sp.offsetMs}ms · <strong className="text-slate-900">{sp.durationMs}ms</strong></span>
+                                                            </div>
+                                                        ))
+                                                    )}
+                                                </div>
+                                            )}
+                                        </div>
+                                    );
+                                })
+                            )}
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* TAB 3: REAL USER MONITORING (CORE WEB VITALS) */}
+            {currentTab === "rum" && (
+                <div className="space-y-6">
+                    <div className="flex items-center justify-between flex-wrap gap-3">
+                        <div>
+                            <h3 className="text-sm font-bold text-slate-900">Real User Speed (Core Web Vitals · Last 24h)</h3>
+                            <p className="text-xs text-slate-500">{rumData?.totalSamples ?? 0} browser telemetry samples collected across sessions</p>
+                        </div>
+                        <div className="flex items-center gap-1.5 bg-slate-100 p-1 rounded-xl">
+                            {["all", "landing", "admin", "super-admin"].map((a) => (
+                                <button
+                                    key={a}
+                                    type="button"
+                                    onClick={() => setRumAppFilter(a)}
+                                    className={`px-3 py-1 rounded-lg text-xs font-semibold capitalize cursor-pointer ${rumAppFilter === a ? "bg-white text-blue-600 shadow-xs" : "text-slate-600"}`}
+                                >
+                                    {a}
+                                </button>
+                            ))}
+                        </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+                        {(["LCP", "INP", "CLS", "FCP", "TTFB"] as const).map((m) => {
+                            const b = rumData?.vitals?.[m];
+                            const unit = m === "CLS" ? "" : "ms";
+                            return (
+                                <div key={m} className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs">
+                                    <div className="flex items-center justify-between">
+                                        <span className="text-xs font-bold text-slate-700">{m}</span>
+                                        <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded">
+                                            {b?.goodPercent ?? 0}% good
+                                        </span>
+                                    </div>
+                                    <p className="text-xl font-extrabold text-slate-900 mt-1.5">{b?.p75 ?? 0}{unit}</p>
+                                    <p className="text-[11px] text-slate-400">P75 · P95: {b?.p95 ?? 0}{unit} ({b?.count ?? 0})</p>
+                                </div>
+                            );
+                        })}
+                    </div>
+
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                        <div className="bg-white rounded-xl border border-slate-200 p-4">
+                            <h4 className="text-xs font-bold text-slate-900 uppercase tracking-wider mb-3">Slowest Routes (P75)</h4>
+                            {(!rumData?.byRoute || rumData.byRoute.length === 0) ? (
+                                <p className="text-xs text-slate-400 py-6 text-center">No route speed samples recorded yet.</p>
+                            ) : (
+                                <div className="space-y-2">
+                                    {rumData.byRoute.slice(0, 10).map((r) => (
+                                        <div key={`${r.app}-${r.route}`} className="flex items-center justify-between text-xs py-1.5 border-b border-slate-100 last:border-0">
+                                            <span className="font-mono text-slate-700 truncate max-w-[60%]">[{r.app}] {r.route}</span>
+                                            <span className="text-slate-500">LCP <strong>{r.lcpP75}ms</strong> · TTFB {r.ttfbP75}ms</span>
+                                        </div>
+                                    ))}
+                                </div>
+                            )}
+                        </div>
+                        <div className="bg-white rounded-xl border border-slate-200 p-4">
+                            <h4 className="text-xs font-bold text-slate-900 uppercase tracking-wider mb-3">Speed by Network Connection</h4>
+                            {(!rumData?.byNetwork || rumData.byNetwork.length === 0) ? (
+                                <p className="text-xs text-slate-400 py-6 text-center">No network telemetry recorded yet.</p>
+                            ) : (
+                                <div className="space-y-2">
+                                    {rumData.byNetwork.map((n) => (
+                                        <div key={n.effectiveType} className="flex items-center justify-between text-xs py-1.5 border-b border-slate-100 last:border-0">
+                                            <span className="font-semibold uppercase text-slate-700">{n.effectiveType} ({n.samples} samples)</span>
+                                            <span className="text-slate-500">LCP P75 <strong>{n.lcpP75}ms</strong> · TTFB {n.ttfbP75}ms</span>
+                                        </div>
+                                    ))}
+                                </div>
+                            )}
                         </div>
                     </div>
                 </div>
@@ -819,9 +1074,36 @@ export function ObservabilityModule() {
                 </div>
             )}
 
-            {/* TAB 5: AI DATA INTELLIGENCE */}
+            {/* TAB 5: AI DATA INTELLIGENCE & LIVE STREAM */}
             {currentTab === "ai" && (
                 <div className="space-y-5">
+                    <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs space-y-4">
+                        <div className="flex items-center justify-between flex-wrap gap-3">
+                            <div>
+                                <h3 className="text-sm font-bold text-slate-900">
+                                    Streaming AI Platform Intelligence (Token-by-Token SSE)
+                                </h3>
+                                <p className="text-xs text-slate-500 mt-0.5">
+                                    Real-time Server-Sent Events diagnostic summary synthesized from OpenTelemetry, Web Vitals, and workforce telemetry
+                                </p>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={handleStreamAiInsights}
+                                disabled={streamingAi}
+                                className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-bold disabled:opacity-50 cursor-pointer"
+                            >
+                                {streamingAi ? "Streaming tokens..." : "Stream AI Diagnosis"}
+                            </button>
+                        </div>
+                        {(streamText || streamingAi) && (
+                            <pre className="p-4 rounded-xl bg-slate-950 text-emerald-300 text-xs font-mono whitespace-pre-wrap leading-relaxed border border-slate-800">
+                                {streamText || "Connecting to SSE stream..."}
+                                {streamingAi && <span className="inline-block w-2 h-3.5 bg-emerald-400 ml-1 animate-pulse" />}
+                            </pre>
+                        )}
+                    </div>
+
                     <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs space-y-4">
                         <div className="flex items-center justify-between">
                             <div>

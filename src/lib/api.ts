@@ -232,6 +232,73 @@ export interface ObservabilityOverviewData {
     apm: ApmRealtimeData;
 }
 
+export interface OtelChildSpan {
+    spanId: string;
+    name: string;
+    kind: string;
+    durationMs: number;
+    offsetMs: number;
+    attributes?: Record<string, unknown>;
+}
+
+export interface OtelTraceItem {
+    id: string;
+    traceId: string;
+    spanId: string;
+    method: string;
+    endpoint: string;
+    statusCode: number;
+    durationMs: number;
+    dbTimeMs: number;
+    dbQueryCount: number;
+    isSlow: boolean;
+    childSpans: OtelChildSpan[];
+    timestamp: string;
+}
+
+export interface OtelTracesResponse {
+    traces: OtelTraceItem[];
+    summary: {
+        totalSlow: number;
+        avgSlowMs: number;
+        maxMs: number;
+        avgDbMs: number;
+        thresholdMs: number;
+    };
+}
+
+export interface RumVitalBucket {
+    count: number;
+    p50: number;
+    p75: number;
+    p95: number;
+    goodPercent: number;
+    poorPercent: number;
+}
+
+export interface RumAnalyticsData {
+    totalSamples: number;
+    vitals: Record<string, RumVitalBucket>;
+    byRoute: { app: string; route: string; samples: number; lcpP75: number; inpP75: number; ttfbP75: number }[];
+    byNetwork: { effectiveType: string; samples: number; lcpP75: number; ttfbP75: number }[];
+}
+
+export interface InfraStatusData {
+    queue: {
+        instanceId?: string;
+        pending: number;
+        processing: number;
+        completedLast24h: number;
+        failedLast24h: number;
+        activeWorkers: number;
+    };
+    cache: {
+        provider: string;
+        redisConfigured: boolean;
+        redisConnected: boolean;
+    };
+}
+
 export class SuperAdminApiError extends Error {
     status: number;
     constructor(message: string, status: number) {
@@ -241,7 +308,10 @@ export class SuperAdminApiError extends Error {
     }
 }
 
-async function request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
+const superAdminInFlightGets = new Map<string, Promise<unknown>>();
+const SUPER_ADMIN_TIMEOUT_MS = 25000;
+
+async function rawRequest<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
     const url = `${API_BASE_URL}${endpoint}`;
     const headers = new Headers(options.headers || {});
 
@@ -249,11 +319,25 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
         headers.set("Content-Type", "application/json");
     }
 
-    const response = await fetch(url, {
-        ...options,
-        headers,
-        credentials: "include",
-    });
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), SUPER_ADMIN_TIMEOUT_MS);
+
+    let response: Response;
+    try {
+        response = await fetch(url, {
+            ...options,
+            headers,
+            signal: controller.signal,
+            credentials: "include",
+        });
+    } catch (err) {
+        if ((err as Error)?.name === "AbortError") {
+            throw new SuperAdminApiError("Request timed out", 408);
+        }
+        throw err;
+    } finally {
+        clearTimeout(timer);
+    }
 
     const data = await response.json().catch(() => null);
 
@@ -263,6 +347,20 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
     }
 
     return (data?.data ?? data) as T;
+}
+
+async function request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
+    const method = (options.method || "GET").toUpperCase();
+    if (typeof window !== "undefined" && method === "GET" && !options.signal) {
+        const existing = superAdminInFlightGets.get(endpoint);
+        if (existing) return existing as Promise<T>;
+        const p = rawRequest<T>(endpoint, options).finally(() => {
+            superAdminInFlightGets.delete(endpoint);
+        });
+        superAdminInFlightGets.set(endpoint, p);
+        return p;
+    }
+    return rawRequest<T>(endpoint, options);
 }
 
 export const superAdminApi = {
@@ -449,4 +547,21 @@ export const superAdminApi = {
             method: "POST",
             body: JSON.stringify({ datasetName, version }),
         }),
+
+    getOtelTraces: (params: { minDurationMs?: number; limit?: number; onlySlow?: boolean } = {}) => {
+        const q = new URLSearchParams();
+        if (params.minDurationMs) q.set("minDurationMs", String(params.minDurationMs));
+        if (params.limit) q.set("limit", String(params.limit));
+        if (params.onlySlow !== undefined) q.set("onlySlow", String(params.onlySlow));
+        const qs = q.toString() ? `?${q.toString()}` : "";
+        return request<OtelTracesResponse>(`/super-admin/observability/traces${qs}`);
+    },
+
+    getRumAnalytics: (hours = 24, app = "all") =>
+        request<RumAnalyticsData>(`/super-admin/observability/rum?hours=${hours}&app=${encodeURIComponent(app)}`),
+
+    getInfraStatus: () =>
+        request<InfraStatusData>(`/super-admin/observability/infra`),
+
+    getAiInsightsStreamUrl: () => `${API_BASE_URL}/super-admin/observability/ai/stream`,
 };
