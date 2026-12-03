@@ -13,9 +13,10 @@ import {
     SuperAdminApiError,
 } from "@/lib/api";
 import { ObservabilityModule } from "./components/ObservabilityModule";
+import { ContactsModule } from "./components/ContactsModule";
 import { useDebouncedValue } from "../hooks/useDebouncedValue";
 
-type ActiveModule = "workspaces" | "feedbacks" | "audit" | "observability";
+type ActiveModule = "workspaces" | "contacts" | "feedbacks" | "audit" | "observability";
 
 function formatWsBytes(bytes?: number): string {
     if (!bytes || bytes <= 0) return "0 MB";
@@ -95,6 +96,7 @@ export default function SuperAdminDashboardPage() {
     // =========================================================================
     const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
     const [loadingLogs, setLoadingLogs] = useState(false);
+    const [newContactsCount, setNewContactsCount] = useState(0);
 
     // -------------------------------------------------------------------------
     // Initial Session Check
@@ -106,6 +108,14 @@ export default function SuperAdminDashboardPage() {
                 const res = await superAdminApi.getMe();
                 if (mounted) {
                     setAdmin(res.superAdmin);
+                    superAdminApi
+                        .getContacts({ status: "new", limit: 1 })
+                        .then((cRes) => {
+                            if (mounted && cRes?.stats) {
+                                setNewContactsCount(cRes.stats.newCount || 0);
+                            }
+                        })
+                        .catch(() => {});
                 }
             } catch {
                 if (mounted) {
@@ -536,6 +546,36 @@ export default function SuperAdminDashboardPage() {
                             )}
                         </button>
 
+                        {/* 2. Contact Inquiries Nav Item */}
+                        <button
+                            type="button"
+                            onClick={() => setActiveModule("contacts")}
+                            className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-2xl text-xs font-bold transition-all cursor-pointer ${
+                                activeModule === "contacts"
+                                    ? "bg-primary text-white shadow-sm"
+                                    : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                            } ${sidebarCollapsed ? "justify-center px-0" : ""}`}
+                            title="Contact Inquiries"
+                        >
+                            <svg className="w-4 h-4 shrink-0" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
+                                <path strokeLinecap="round" strokeLinejoin="round" d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
+                            </svg>
+                            {!sidebarCollapsed && (
+                                <div className="flex items-center justify-between flex-1 min-w-0">
+                                    <span className="truncate">Contacts</span>
+                                    {newContactsCount > 0 && (
+                                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                                            activeModule === "contacts"
+                                                ? "bg-white text-primary"
+                                                : "bg-amber-100 text-amber-800"
+                                        }`}>
+                                            {newContactsCount}
+                                        </span>
+                                    )}
+                                </div>
+                            )}
+                        </button>
+
                         {/* 2. Feedbacks Nav Item */}
                         <button
                             type="button"
@@ -671,6 +711,8 @@ export default function SuperAdminDashboardPage() {
                             <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
                                 {activeModule === "workspaces"
                                     ? "Organization Clearance"
+                                    : activeModule === "contacts"
+                                    ? "Inbound Leads & Support"
                                     : activeModule === "feedbacks"
                                     ? "User Feedback & Bug Center"
                                     : activeModule === "audit"
@@ -680,6 +722,8 @@ export default function SuperAdminDashboardPage() {
                             <h2 className="text-lg font-bold text-slate-900 tracking-tight leading-tight">
                                 {activeModule === "workspaces"
                                     ? "Workspace Verifications"
+                                    : activeModule === "contacts"
+                                    ? "Contact Inquiries"
                                     : activeModule === "feedbacks"
                                     ? "Reports & Suggestions"
                                     : activeModule === "audit"
@@ -1413,6 +1457,24 @@ export default function SuperAdminDashboardPage() {
                             </div>
                         </div>
                     </div>
+                )}
+
+                {/* ============================================================= */}
+                {/* VIEW: CONTACT INQUIRIES MODULE */}
+                {/* ============================================================= */}
+                {activeModule === "contacts" && (
+                    <ContactsModule
+                        onStatsChange={(s) => setNewContactsCount(s.newCount || 0)}
+                        onNotify={(type, msg) => {
+                            if (type === "success") {
+                                setActionError("");
+                                setActionSuccess(msg);
+                            } else {
+                                setActionSuccess("");
+                                setActionError(msg);
+                            }
+                        }}
+                    />
                 )}
 
                 {/* ============================================================= */}

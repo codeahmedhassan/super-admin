@@ -124,6 +124,31 @@ export interface FeedbackStats {
     generalFeedback: number;
 }
 
+export interface ContactInquiryItem {
+    _id: string;
+    id: string;
+    name: string;
+    email: string;
+    company: string;
+    companySize?: string;
+    topic: string;
+    message: string;
+    status: "new" | "in_progress" | "resolved" | "archived";
+    adminNotes?: string;
+    ipAddress?: string;
+    handledAt?: string | null;
+    createdAt: string;
+    updatedAt?: string;
+}
+
+export interface ContactInquiryStats {
+    totalAll: number;
+    newCount: number;
+    inProgress: number;
+    resolved: number;
+    archived: number;
+}
+
 export interface SystemErrorItem {
     fingerprint: string;
     name: string;
@@ -482,6 +507,32 @@ export const superAdminApi = {
 
     updateFeedback: (id: string, body: { status: "pending" | "in_review" | "resolved" | "dismissed"; adminNotes?: string }) =>
         request<{ feedback: FeedbackItem }>(`/super-admin/feedbacks/${id}`, {
+            method: "PATCH",
+            body: JSON.stringify(body),
+        }),
+
+    getContacts: (params: { status?: string; search?: string; page?: number; limit?: number } = {}) => {
+        const q = new URLSearchParams();
+        if (params.status && params.status !== "all") q.set("status", params.status);
+        if (params.search) q.set("search", params.search);
+        if (params.page) q.set("page", String(params.page));
+        if (params.limit) q.set("limit", String(params.limit));
+        const queryStr = q.toString() ? `?${q.toString()}` : "";
+        return request<{
+            contacts: ContactInquiryItem[];
+            total: number;
+            page: number;
+            limit: number;
+            totalPages: number;
+            stats: ContactInquiryStats;
+        }>(`/super-admin/contacts${queryStr}`);
+    },
+
+    updateContact: (
+        id: string,
+        body: { status?: "new" | "in_progress" | "resolved" | "archived"; adminNotes?: string }
+    ) =>
+        request<{ contact: ContactInquiryItem }>(`/super-admin/contacts/${id}`, {
             method: "PATCH",
             body: JSON.stringify(body),
         }),
